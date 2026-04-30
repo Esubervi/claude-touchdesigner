@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>web2touch</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      display: flex;
+      flex-direction: column;
+      height: 100dvh;
+      background: #1a1a1a;
+      color: #eee;
+      font-family: system-ui, sans-serif;
+      overflow: hidden;
+      touch-action: none;
+    }
+
+    #toolbar {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 8px 12px;
+      background: #2a2a2a;
+      border-bottom: 1px solid #444;
+      flex-shrink: 0;
+    }
+
+    #toolbar label { font-size: 12px; color: #aaa; }
+
+    #colorPicker {
+      width: 36px;
+      height: 36px;
+      border: 2px solid #555;
+      border-radius: 4px;
+      cursor: pointer;
+      padding: 0;
+    }
+
+    #sizeSlider { width: 80px; accent-color: #4af; }
+
+    #sizeDisplay {
+      font-size: 12px;
+      width: 28px;
+      text-align: center;
+    }
+
+    #eraserBtn, #clearBtn {
+      padding: 6px 12px;
+      border: 1px solid #555;
+      border-radius: 4px;
+      background: #333;
+      color: #eee;
+      cursor: pointer;
+      font-size: 12px;
+      transition: background 0.15s;
+    }
+    #eraserBtn:hover, #clearBtn:hover { background: #444; }
+    #eraserBtn.active { background: #4af; border-color: #4af; color: #000; }
+
+    #status {
+      margin-left: auto;
+      font-size: 11px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    #statusDot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #f44;
+      transition: background 0.3s;
+    }
+    #statusDot.connected { background: #4f4; }
+
+    #canvasWrap {
+      flex: 1;
+      display: flex;
+      overflow: hidden;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      cursor: crosshair;
+      touch-action: none;
+    }
+  </style>
+</head>
+<body>
+
+<div id="toolbar">
+  <label>Color</label>
+  <input type="color" id="colorPicker" value="#ffffff" />
+
+  <label>Size</label>
+  <input type="range" id="sizeSlider" min="1" max="50" value="8" />
+  <span id="sizeDisplay">8</span>
+
+  <button id="eraserBtn">Eraser</button>
+  <button id="clearBtn">Clear</button>
+
+  <div id="status">
+    <div id="statusDot"></div>
+    <span id="statusText">Disconnected</span>
+  </div>
+</div>
+
+<div id="canvasWrap">
+  <canvas id="drawCanvas"></canvas>
+</div>
+
+<script>
+  // ── Canvas setup ──────────────────────────────────────────────────────────
+  const canvas = document.getElementById('drawCanvas');
+  const ctx = canvas.getContext('2d');
+
+  function resizeCanvas() {
+    const wrap = document.getElementById('canvasWrap');
+    const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    canvas.width = wrap.clientWidth;
+    canvas.height = wrap.clientHeight;
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.putImageData(imageData, 0, 0);
+  }
+  resizeCanvas();
+  window.addEventListener('resize', resizeCanvas);
+
+  // ── Tool state ────────────────────────────────────────────────────────────
+  let currentColor = '#ffffff';
+  let currentSize = 8;
+  let eraserActive = false;
+
+  const colorPicker = document.getElementById('colorPicker');
+  const sizeSlider = document.getElementById('sizeSlider');
+  const sizeDisplay = document.getElementById('sizeDisplay');
+  const eraserBtn = document.getElementById('eraserBtn');
+  const clearBtn = document.getElementById('clearBtn');
+
+  colorPicker.addEventListener('input', e => { currentColor = e.target.value; });
+  sizeSlider.addEventListener('input', e => {
+    currentSize = parseInt(e.target.value);
+    sizeDisplay.textContent = currentSize;
+  });
+  eraserBtn.addEventListener('click', () => {
+    eraserActive = !eraserActive;
+    eraserBtn.classList.toggle('active', eraserActive);
+  });
+  clearBtn.addEventListener('click', () => {
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  });
+
+  // ── WebSocket ─────────────────────────────────────────────────────────────
+  const statusDot = document.getElementById('statusDot');
+  const statusText = document.getElementById('statusText');
+  let ws = null;
+
+  function connectWS() {
+    const url = `ws://${location.host}`;
+    ws = new WebSocket(url);
+
+    ws.addEventListener('open', () => {
+      statusDot.className = 'connected';
+      statusText.textContent = 'Connected';
+    });
+
+    ws.addEventListener('close', () => {
+      statusDot.className = '';
+      statusText.textContent = 'Disconnected';
+      setTimeout(connectWS, 2000);
+    });
+
+    ws.addEventListener('error', () => ws.close());
+  }
+
+  connectWS();
+
+  function sendTouch(touches) {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'touchmove', touches }));
+    }
+  }
+
+  // ── Frame posting ─────────────────────────────────────────────────────────
+  let lastFramePost = 0;
+  const FRAME_INTERVAL = 100; // ms — ~10fps
+
+  function maybePostFrame(now) {
+    if (now - lastFramePost < FRAME_INTERVAL) return;
+    lastFramePost = now;
+    canvas.toBlob(blob => {
+      if (!blob) return;
+      fetch('/frame', { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: blob });
+    }, 'image/jpeg', 0.8);
+  }
+
+  // ── Pointer tracking ──────────────────────────────────────────────────────
+  const activePointers = new Map(); // pointerId → last position
+
+  function normalizeX(clientX) {
+    const rect = canvas.getBoundingClientRect();
+    return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+  }
+
+  function normalizeY(clientY) {
+    const rect = canvas.getBoundingClientRect();
+    return Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+  }
+
+  function canvasX(clientX) {
+    const rect = canvas.getBoundingClientRect();
+    return (clientX - rect.left) * (canvas.width / rect.width);
+  }
+
+  function canvasY(clientY) {
+    const rect = canvas.getBoundingClientRect();
+    return (clientY - rect.top) * (canvas.height / rect.height);
+  }
+
+  function buildTouchesPayload(state) {
+    return [...activePointers.entries()].map(([id, p]) => ({
+      id,
+      x: p.nx,
+      y: p.ny,
+      pressure: p.pressure,
+      state,
+    }));
+  }
+
+  canvas.addEventListener('pointerdown', e => {
+    canvas.setPointerCapture(e.pointerId);
+
+    const nx = normalizeX(e.clientX);
+    const ny = normalizeY(e.clientY);
+    const pressure = e.pressure || 0.5;
+
+    activePointers.set(e.pointerId, { nx, ny, pressure, cx: canvasX(e.clientX), cy: canvasY(e.clientY) });
+
+    // Start a new path for this pointer
+    ctx.beginPath();
+    ctx.moveTo(canvasX(e.clientX), canvasY(e.clientY));
+
+    sendTouch([{ id: e.pointerId, x: nx, y: ny, pressure, state: 'start' }]);
+    maybePostFrame(e.timeStamp);
+  });
+
+  canvas.addEventListener('pointermove', e => {
+    if (!activePointers.has(e.pointerId)) return;
+
+    const nx = normalizeX(e.clientX);
+    const ny = normalizeY(e.clientY);
+    const pressure = e.pressure || 0.5;
+    const prev = activePointers.get(e.pointerId);
+
+    // Draw stroke
+    const color = eraserActive ? '#000' : currentColor;
+    const lineWidth = eraserActive ? currentSize * 3 : currentSize;
+    ctx.lineWidth = lineWidth * (pressure * 0.7 + 0.3);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(prev.cx, prev.cy);
+    ctx.lineTo(canvasX(e.clientX), canvasY(e.clientY));
+    ctx.stroke();
+
+    activePointers.set(e.pointerId, { nx, ny, pressure, cx: canvasX(e.clientX), cy: canvasY(e.clientY) });
+
+    sendTouch([{ id: e.pointerId, x: nx, y: ny, pressure, state: 'move' }]);
+    maybePostFrame(e.timeStamp);
+  });
+
+  function handlePointerUp(e, state) {
+    if (!activePointers.has(e.pointerId)) return;
+
+    const p = activePointers.get(e.pointerId);
+    sendTouch([{ id: e.pointerId, x: p.nx, y: p.ny, pressure: 0, state }]);
+    activePointers.delete(e.pointerId);
+    maybePostFrame(e.timeStamp);
+  }
+
+  canvas.addEventListener('pointerup', e => handlePointerUp(e, 'end'));
+  canvas.addEventListener('pointercancel', e => handlePointerUp(e, 'cancel'));
+</script>
+
+</body>
+</html>
